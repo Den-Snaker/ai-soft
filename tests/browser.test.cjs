@@ -81,3 +81,11 @@ test('vendored assets match recorded hashes; no remote script dependency', ()=>{
   }
   assert.ok(!/<script[^>]+src=["']https?:/i.test(html));
 });
+
+test('AI HTML cannot retain CSS or auto-load URL attributes', t=>{
+  const dom=ui();t.after(()=>dom.window.close());
+  const cleaned=dom.window.safeMarkdown('<div style="background-image:url(https://example.invalid/x)">text</div><table background="https://example.invalid/y"><tr><td>t</td></tr></table><a href="https://example.invalid" ping="https://example.invalid/p">link</a>');
+  const el=dom.window.document.createElement('div');el.innerHTML=cleaned;
+  assert.equal(el.querySelector('[style],[background],[srcset],[ping]'),null);
+  assert.ok(el.textContent.includes('text'));
+});

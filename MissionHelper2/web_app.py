@@ -55,6 +55,8 @@ async def private_browser_headers(request, call_next):
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Content-Security-Policy"] = ("img-src 'self' data:; media-src 'none'; "
+        "object-src 'none'; base-uri 'self'; connect-src 'self'")
     if request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store"
     return response
@@ -290,12 +292,12 @@ class ExtractRequest(BaseModel):
 
 class ValueProfile(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    values: list[ProfileText] = Field(default_factory=list, max_length=30)
-    mission: ProfileText = ""
-    vision: ProfileText = ""
-    strategy: list[ProfileText] = Field(default_factory=list, max_length=30)
-    first_steps: list[ProfileText] = Field(default_factory=list, max_length=30)
-    decision_filter: list[ProfileText] = Field(default_factory=list, max_length=30)
+    values: list[ProfileText] = Field(max_length=30)
+    mission: ProfileText
+    vision: ProfileText
+    strategy: list[ProfileText] = Field(max_length=30)
+    first_steps: list[ProfileText] = Field(max_length=30)
+    decision_filter: list[ProfileText] = Field(max_length=30)
 
 
 def acquire_session(sid: str):

@@ -9,6 +9,9 @@ import web_app as web
 from session_store import SessionStore
 
 
+VALID_PROFILE = {"mission": "Проверенная миссия", "values": ["Рост"], "vision": "", "strategy": [], "first_steps": [], "decision_filter": []}
+
+
 class FakeStream:
     def __init__(self, fail=False, empty=False, stop_reason="end_turn"):
         self.fail, self.empty, self.stop_reason = fail, empty, stop_reason
@@ -30,7 +33,7 @@ def setup(monkeypatch):
     monkeypatch.setattr(web, "store", SessionStore())
     fake = Mock()
     fake.messages.stream.side_effect = lambda **_: FakeStream()
-    fake.messages.create.return_value = SimpleNamespace(stop_reason="end_turn", content=[SimpleNamespace(type="thinking"), SimpleNamespace(type="text", text='{"mission":"Проверенная миссия","values":["Рост"]}')])
+    fake.messages.create.return_value = SimpleNamespace(stop_reason="end_turn", content=[SimpleNamespace(type="thinking"), SimpleNamespace(type="text", text=json.dumps(VALID_PROFILE))])
     monkeypatch.setattr(web, "new_client", lambda: fake)
     with TestClient(web.app, base_url="http://localhost") as c:
         yield c, fake
@@ -121,6 +124,9 @@ def test_provider_profile_schema_preserves_old_profile(setup, text):
     c.post("/api/chat", json={"session_id": sid, "message": "x"})
     with web.store.acquire(sid) as s:
         s.profile = {"mission": "keep"}
+    decoded = json.loads(text)
+    if isinstance(decoded, dict):
+        text = json.dumps({**VALID_PROFILE, **decoded})
     fake.messages.create.return_value = SimpleNamespace(stop_reason="end_turn", content=[SimpleNamespace(type="text", text=text)])
     r = c.post("/api/extract", json={"session_id": sid})
     assert r.status_code == 502 and "raw" not in r.json()
@@ -129,9 +135,9 @@ def test_provider_profile_schema_preserves_old_profile(setup, text):
 
 
 def test_profile_fences_and_limits():
-    assert web.parse_profile('```json\n{"mission":"Valid"}\n```')["mission"] == "Valid"
+    assert web.parse_profile('```json\n' + json.dumps({**VALID_PROFILE, 'mission':'Valid'}) + '\n```')["mission"] == "Valid"
     with pytest.raises(ValueError):
-        web.parse_profile(json.dumps({"values": ["x"]*31}))
+        web.parse_profile(json.dumps({**VALID_PROFILE, "values": ["x"]*31}))
 
 
 def test_local_host_origin_and_static_boundaries(setup):
@@ -140,6 +146,7 @@ def test_local_host_origin_and_static_boundaries(setup):
     assert c.post("/api/start", json={"methodology": "adizes"}, headers={"origin": "https://untrusted.example"}).status_code == 403
     r = c.get("/api/values")
     assert r.headers["cache-control"] == "no-store" and r.headers["x-frame-options"] == "DENY"
+    assert "img-src 'self' data:" in r.headers["content-security-policy"]
     assert c.get("/static/purify.min.js").status_code == 200
     assert c.get("/static/%2e%2e/web_app.py").status_code == 404
     assert "cdn.jsdelivr.net" not in c.get("/").text
@@ -190,3 +197,18 @@ def test_incomplete_profile_reply_never_replaces_saved_profile(setup, stop_reaso
     assert result.status_code == 502
     with web.store.acquire(sid) as s:
         assert s.profile == {"mission": "keep"}
+
+
+@pytest.mark.parametrize("partial", [{}, {"mission": "new"}, {"mission": "new", "values": []}])
+def test_partial_profile_schema_preserves_old_values(setup, partial):
+    c, fake = setup
+    sid = begin(c)
+    c.post("/api/chat", json={"session_id": sid, "message": "profile"})
+    with web.store.acquire(sid) as s:
+        s.profile = dict(VALID_PROFILE)
+    fake.messages.create.return_value = SimpleNamespace(stop_reason="end_turn",
+        content=[SimpleNamespace(type="text", text=json.dumps(partial))])
+    result = c.post("/api/extract", json={"session_id": sid})
+    assert result.status_code == 502
+    with web.store.acquire(sid) as s:
+        assert s.profile == VALID_PROFILE

@@ -1232,6 +1232,7 @@ function safeMarkdown(text) {
   // Model output is untrusted markup; media must not leak private text to third parties.
   return DOMPurify.sanitize(marked.parse(text), {
     USE_PROFILES: {html: true}, ALLOW_DATA_ATTR: false,
+    FORBID_ATTR: ['style', 'background', 'srcset', 'ping'],
     FORBID_TAGS: ['img', 'video', 'audio', 'source', 'iframe', 'form', 'input', 'button', 'style']
   });
 }

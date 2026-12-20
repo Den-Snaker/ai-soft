@@ -229,6 +229,15 @@ def new_client():
     return anthropic.Anthropic(api_key=api_key, timeout=30.0, max_retries=0)
 
 
+def close_client(client):
+    """Cleanup must not change an already-decided operation outcome."""
+    if client is not None:
+        try:
+            client.close()
+        except Exception as exc:
+            logger.warning("AI client cleanup failed: %s", type(exc).__name__)
+
+
 def stream_anthropic(system: str, messages: list) -> Iterator[dict]:
     """Produce typed events; only a normal, nonempty completion can commit."""
     client = None
@@ -258,11 +267,7 @@ def stream_anthropic(system: str, messages: list) -> Iterator[dict]:
         logger.warning("AI stream failed: %s", type(exc).__name__)
         yield {"type": "error", "message": "Не удалось получить ответ AI. История не изменена."}
     finally:
-        if client is not None:
-            try:
-                client.close()
-            except Exception as exc:
-                logger.warning("AI client cleanup failed: %s", type(exc).__name__)
+        close_client(client)
 
 
 TextInput = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=8000)]
@@ -408,6 +413,8 @@ def extract_profile(req: ExtractRequest):
             resp = client.messages.create(model=MODEL, max_tokens=2048,
                 system=session.system_prompt,
                 messages=session.messages + [{"role": "user", "content": EXTRACT_PROMPT}])
+            if getattr(resp, "stop_reason", None) != "end_turn":
+                raise ValueError("Incomplete profile reply")
             text = "".join(block.text for block in resp.content if block.type == "text")
             data = parse_profile(text)
             session.profile = data
@@ -418,8 +425,7 @@ def extract_profile(req: ExtractRequest):
             logger.warning("Profile extraction failed: %s", type(exc).__name__)
             raise HTTPException(502, "Не удалось извлечь профиль. Проверьте доступность AI API.") from exc
         finally:
-            if client is not None:
-                client.close()
+            close_client(client)
 
 
 @app.get("/api/export/markdown")

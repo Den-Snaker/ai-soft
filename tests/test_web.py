@@ -30,7 +30,7 @@ def setup(monkeypatch):
     monkeypatch.setattr(web, "store", SessionStore())
     fake = Mock()
     fake.messages.stream.side_effect = lambda **_: FakeStream()
-    fake.messages.create.return_value = SimpleNamespace(content=[SimpleNamespace(type="thinking"), SimpleNamespace(type="text", text='{"mission":"Проверенная миссия","values":["Рост"]}')])
+    fake.messages.create.return_value = SimpleNamespace(stop_reason="end_turn", content=[SimpleNamespace(type="thinking"), SimpleNamespace(type="text", text='{"mission":"Проверенная миссия","values":["Рост"]}')])
     monkeypatch.setattr(web, "new_client", lambda: fake)
     with TestClient(web.app, base_url="http://localhost") as c:
         yield c, fake
@@ -121,7 +121,7 @@ def test_provider_profile_schema_preserves_old_profile(setup, text):
     c.post("/api/chat", json={"session_id": sid, "message": "x"})
     with web.store.acquire(sid) as s:
         s.profile = {"mission": "keep"}
-    fake.messages.create.return_value = SimpleNamespace(content=[SimpleNamespace(type="text", text=text)])
+    fake.messages.create.return_value = SimpleNamespace(stop_reason="end_turn", content=[SimpleNamespace(type="text", text=text)])
     r = c.post("/api/extract", json={"session_id": sid})
     assert r.status_code == 502 and "raw" not in r.json()
     with web.store.acquire(sid) as s:
@@ -155,3 +155,38 @@ def test_truncated_provider_completion_is_not_committed(setup):
     assert '"type": "done"' not in r.text and '"type": "error"' in r.text
     with web.store.acquire(sid) as s:
         assert s.messages == before
+
+
+@pytest.mark.parametrize("valid", [True, False])
+def test_profile_cleanup_failure_preserves_operation_outcome(setup, caplog, valid):
+    c, fake = setup
+    sid = begin(c)
+    c.post("/api/chat", json={"session_id": sid, "message": "profile"})
+    with web.store.acquire(sid) as s:
+        s.profile = {"mission": "keep"}
+    if not valid:
+        fake.messages.create.return_value = SimpleNamespace(
+            stop_reason="end_turn", content=[SimpleNamespace(type="text", text='[]')])
+    fake.close.side_effect = RuntimeError("cleanup upstream detail must not be logged")
+    with TestClient(web.app, base_url="http://localhost", raise_server_exceptions=False) as tolerant:
+        result = tolerant.post("/api/extract", json={"session_id": sid})
+    assert result.status_code == (200 if valid else 502)
+    with web.store.acquire(sid) as s:
+        assert s.profile["mission"] == ("Проверенная миссия" if valid else "keep")
+    assert "cleanup upstream detail" not in result.text
+    assert "cleanup upstream detail" not in caplog.text
+    assert "RuntimeError" in caplog.text
+
+
+@pytest.mark.parametrize("stop_reason", ["max_tokens", "tool_use", None])
+def test_incomplete_profile_reply_never_replaces_saved_profile(setup, stop_reason):
+    c, fake = setup
+    sid = begin(c)
+    c.post("/api/chat", json={"session_id": sid, "message": "profile"})
+    with web.store.acquire(sid) as s:
+        s.profile = {"mission": "keep"}
+    fake.messages.create.return_value.stop_reason = stop_reason
+    result = c.post("/api/extract", json={"session_id": sid})
+    assert result.status_code == 502
+    with web.store.acquire(sid) as s:
+        assert s.profile == {"mission": "keep"}

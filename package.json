@@ -1,0 +1,17 @@
+{
+  "name": "ai-soft-maintenance-tests",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Offline browser regression tests for the Values Coach UI",
+  "engines": {
+    "node": ">=24.15.0 <25"
+  },
+  "scripts": {
+    "test": "node --test tests/browser.test.cjs"
+  },
+  "devDependencies": {
+    "jsdom": "31.3.0",
+    "marked": "18.4.2",
+    "dompurify": "3.5.1"
+  }
+}

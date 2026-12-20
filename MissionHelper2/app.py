@@ -20,8 +20,13 @@ from values_db import VALUES_CATEGORIES, TOTAL_VALUES
 
 console = Console()
 
-MODEL = "claude-opus-4-6"
+MODEL = os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-5-5")
 MAX_TOKENS = 4096
+
+
+class IncompleteReplyError(Exception):
+    """The provider stopped without a complete assistant turn."""
+
 
 
 def clear_screen():
@@ -83,7 +88,8 @@ def stream_response(client: anthropic.Anthropic, messages: list, system: str) ->
         max_tokens=MAX_TOKENS,
         system=system,
         messages=messages,
-        thinking={"type": "adaptive"},
+        **({"thinking": {"type": "adaptive"}}
+           if os.environ.get("ANTHROPIC_THINKING", "adaptive") == "adaptive" else {}),
     ) as stream:
         in_thinking = False
         for event in stream:
@@ -101,6 +107,9 @@ def stream_response(client: anthropic.Anthropic, messages: list, system: str) ->
 
             elif event.type == "content_block_stop":
                 in_thinking = False
+
+        if stream.get_final_message().stop_reason != "end_turn":
+            raise IncompleteReplyError("Incomplete model reply")
 
     console.print()
     console.print()
@@ -277,6 +286,33 @@ def values_for_session_context() -> str:
 
 # ─── ОСНОВНОЙ ЧАТ ──────────────────────────────────────────────────────────
 
+def send_turn(client, messages: list, system: str, user_text: str) -> bool:
+    """Commit one complete pair; transient API failures never poison history."""
+    candidate = messages + [{"role": "user", "content": user_text}]
+    try:
+        response = stream_response(client, candidate, system)
+    except IncompleteReplyError:
+        console.print("[red]Ответ AI не завершён. История не изменена.[/red]")
+        return False
+    except anthropic.AuthenticationError:
+        console.print("[red]Ошибка авторизации API. Проверьте конфигурацию.[/red]")
+        return False
+    except anthropic.RateLimitError:
+        console.print("[red]Лимит API. Повторите вручную позже.[/red]")
+        return False
+    except anthropic.APIConnectionError:
+        console.print("[red]Не удалось получить ответ от API. История не изменена.[/red]")
+        return False
+    except anthropic.APIError:
+        console.print("[red]Ошибка AI API. История не изменена.[/red]")
+        return False
+    if not response.strip():
+        console.print("[red]Получен пустой ответ. История не изменена.[/red]")
+        return False
+    messages[:] = candidate + [{"role": "assistant", "content": response}]
+    return True
+
+
 def run_chat_session(client: anthropic.Anthropic, methodology: str):
     """Основной цикл чата."""
     clear_screen()
@@ -288,13 +324,8 @@ def run_chat_session(client: anthropic.Anthropic, methodology: str):
     messages = []
 
     # Первое сообщение от коуча — инициирует разговор
-    opening_response = stream_response(
-        client,
-        [{"role": "user", "content": "Начни сессию."}],
-        system_prompt,
-    )
-    messages.append({"role": "user", "content": "Начни сессию."})
-    messages.append({"role": "assistant", "content": opening_response})
+    if not send_turn(client, messages, system_prompt, "Начни сессию."):
+        return
 
     while True:
         console.print()
@@ -319,13 +350,11 @@ def run_chat_session(client: anthropic.Anthropic, methodology: str):
 
         # ── Итог сессии
         if cmd in ("/итог", "/summary", "/резюме"):
-            messages.append({"role": "user", "content": get_summary_prompt()})
-            summary_response = stream_response(client, messages, system_prompt)
-            messages.append({"role": "assistant", "content": summary_response})
-            console.print(Panel(
-                "[bold]Резюме сохранено. Продолжайте или введите /выход[/bold]",
-                border_style="green",
-            ))
+            if send_turn(client, messages, system_prompt, get_summary_prompt()):
+                console.print(Panel(
+                    "[bold]Резюме сформировано. Продолжайте или введите /выход[/bold]",
+                    border_style="green",
+                ))
             continue
 
         # ── Просмотр базы ценностей
@@ -357,8 +386,10 @@ def run_chat_session(client: anthropic.Anthropic, methodology: str):
         # ── Новая сессия
         if cmd in ("/новый", "/new", "/restart"):
             console.print("\n[bold]Начинаем новую сессию...[/bold]")
-            run_chat_session(client, methodology)
-            return
+            fresh_messages = []
+            if send_turn(client, fresh_messages, system_prompt, "Начни сессию."):
+                messages[:] = fresh_messages
+            continue
 
         # ── Помощь
         if cmd in ("/помощь", "/help", "/?"):
@@ -377,21 +408,8 @@ def run_chat_session(client: anthropic.Anthropic, methodology: str):
             ))
             continue
 
-        # ── Обычное сообщение
-        messages.append({"role": "user", "content": user_input})
-
-        try:
-            response = stream_response(client, messages, system_prompt)
-            messages.append({"role": "assistant", "content": response})
-        except anthropic.RateLimitError:
-            console.print("[red]Превышен лимит запросов. Подождите немного и попробуйте снова.[/red]")
-        except anthropic.AuthenticationError:
-            console.print("[red]Ошибка аутентификации. Проверьте ваш ANTHROPIC_API_KEY.[/red]")
-            sys.exit(1)
-        except anthropic.APIConnectionError:
-            console.print("[red]Ошибка соединения. Проверьте интернет-подключение.[/red]")
-        except anthropic.APIError as e:
-            console.print(f"[red]Ошибка API: {e}[/red]")
+        # ── Обычное сообщение: no speculative append before API success.
+        send_turn(client, messages, system_prompt, user_input)
 
 
 def main():
@@ -407,11 +425,15 @@ def main():
         ))
         sys.exit(1)
 
-    client = anthropic.Anthropic(api_key=api_key)
+    client = anthropic.Anthropic(api_key=api_key, timeout=30.0, max_retries=0)
 
     while True:
         print_welcome()
-        methodology = choose_methodology()
+        try:
+            methodology = choose_methodology()
+        except (KeyboardInterrupt, EOFError):
+            console.print("\n[dim]До свидания![/dim]")
+            return
 
         console.print(f"\n[bold green]✓ Выбрана методика:[/bold green] {METHODOLOGY_NAMES[methodology]}")
         console.print("[dim]Нажмите Enter для начала сессии...[/dim]")

@@ -1,0 +1,16 @@
+{
+  "marked": {
+    "version": "18.4.2",
+    "source": "https://registry.npmjs.org/marked/-/marked-18.4.2.tgz",
+    "npm_integrity": "sha512-EHujIgGWudiac7qfNcbxZNaxyQej0dGsZhcxGzbnO4HeqaAntrvOnVE5RGrDRMMLjnmooblSINei/xD05Ma0wQ==",
+    "browser_file": "marked.umd.js",
+    "sha256": "ea991c98719f156fce04f95081916679f274f1e5c54ae37f33df69daf162b70e"
+  },
+  "dompurify": {
+    "version": "3.5.1",
+    "source": "https://registry.npmjs.org/dompurify/-/dompurify-3.5.1.tgz",
+    "npm_integrity": "sha512-9fRTM0QJhaSDzR2y4Ym59AW3J3wvNIsQrFQmDilCsExEA/Daks2t5UXh75tE38PB7v8S2/3+JP1UT89Zo9YvEg==",
+    "browser_file": "purify.min.js",
+    "sha256": "a13be6d8a4a810f42894a3112b219d642e403146100afee22d923a0ae9476d64"
+  }
+}

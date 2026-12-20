@@ -1,2 +1,2 @@
-anthropic>=0.40.0
-rich>=13.0.0
+anthropic==2.23.0
+rich==15.0.0
